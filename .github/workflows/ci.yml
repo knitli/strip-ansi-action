@@ -20,12 +20,12 @@ jobs:
 
       - name: shellcheck
         run: |
-          shellcheck --severity=warning \
-            scripts/install.sh \
-            scripts/run.sh \
-            scripts/clean-comments.sh \
-            tests/payload-scan.test.sh \
-            tests/comment-scan.test.sh
+          # Globbed rather than enumerated, and identical in ci.yml and release.yml.
+          # Two hand-maintained copies of this list is what let release.yml fall
+          # behind when the test suites were added, so there is no list to forget
+          # any more. An unmatched glob reaches shellcheck literally and fails the
+          # step, which is the right outcome if these directories ever move.
+          shellcheck --severity=warning scripts/*.sh tests/*.test.sh
 
       - name: actionlint
         id: action-lint
