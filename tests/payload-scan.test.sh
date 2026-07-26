@@ -34,6 +34,10 @@ fi
 PYTHON="python3"
 command -v python3 >/dev/null 2>&1 || PYTHON="python"
 
+# Recorded because the two things most likely to differ between runners are the
+# bash version (macOS ships 3.2) and the Python version.
+echo "harness: ${BASH_VERSION} / $(${PYTHON} -V 2>&1) / $(strip-ansi --version)"
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -41,6 +45,17 @@ command -v python3 >/dev/null 2>&1 || PYTHON="python"
 fail() {
 	echo "  FAIL: $*"
 	FAIL=$((FAIL + 1))
+	# Dump the run's context on the first failure of each scan. Without this an
+	# empty output looks identical whether the script wrote nothing, wrote
+	# something unparseable, or died — and that difference is the whole diagnosis.
+	if [ "${DUMPED:-}" != "$(cat "${WORK}/last-exit.txt" 2>/dev/null)-${FAIL}" ] && [ -f "${WORK}/last-output.txt" ]; then
+		echo "      --- script exit: $(cat "${WORK}/last-exit.txt" 2>/dev/null) ---"
+		echo "      --- raw GITHUB_OUTPUT ($(wc -c <"${WORK}/last-output.txt" | tr -d ' ') bytes) ---"
+		sed 's/^/      | /' "${WORK}/last-output.txt" | head -20
+		echo "      --- script log ---"
+		sed 's/^/      | /' "${WORK}/last-log.txt" | head -30
+		DUMPED="$(cat "${WORK}/last-exit.txt" 2>/dev/null)-${FAIL}"
+	fi
 }
 
 pass() {
@@ -98,6 +113,7 @@ run_scan() {
 	# run_scan is always called inside $( ), so these cannot be shell variables —
 	# the assignment would happen in the subshell and never reach the assertions.
 	echo "$?" >"${WORK}/last-exit.txt"
+	cp "${out_file}" "${WORK}/last-output.txt"
 
 	"${PYTHON}" - "${out_file}" <<'PYEOF'
 import sys, re
