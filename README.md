@@ -191,10 +191,11 @@ permissions:
 | `preset` | No | `sanitize` | ANSI filter preset. One of `dumb`, `color`, `sanitize`, `tmux`, `xterm`, `full`. |
 | `unicode-map` | No | _(reserved)_ | Reserved for a future release of `distill-strip-ansi`. Has no effect with the current version. |
 | `no-unicode-map` | No | _(reserved)_ | Reserved for a future release of `distill-strip-ansi`. Has no effect with the current version. |
-| `version` | No | `0.5.2` | Version of `distill-strip-ansi` to install. |
+| `version` | No | `0.6.1` | Version of `distill-strip-ansi` to install. |
 | `clean-pr-comments` | No | `false` | When `true`, fetches and scans all PR comments (discussion + review) for threats. See [Cleaning PR & Issue comments](#cleaning-pr--issue-comments). |
 | `clean-issue-comments` | No | `false` | When `true`, fetches and scans all issue comments for threats. See [Cleaning PR & Issue comments](#cleaning-pr--issue-comments). |
-| `github-token` | No | `github.token` | Token used to read (and write, when `on-threat=strip`) comments. Defaults to the built-in `github.token`. |
+| `scan-event-payload` | No | `false` | When `true`, scans the title, body, comment body and review body carried by the webhook event payload. Needs no token and no permissions. Read-only. See [Scanning the event payload](#scanning-the-event-payload). |
+| `github-token` | No | `github.token` | Token used to read (and write, when `on-threat=strip`) comments. Defaults to the built-in `github.token`. Not used by `scan-event-payload`. |
 
 ## Outputs
 
@@ -206,6 +207,28 @@ permissions:
 | `comment-results` | JSON array — `[{"id":"…","type":"pr_comment\|review_comment\|issue_comment","url":"…","status":"clean\|stripped\|threat","output":"…"}]` (populated when `clean-pr-comments` or `clean-issue-comments` is `true`) |
 | `comment-threat-detected` | `"true"` if any comment contained an echoback attack vector, `"false"` otherwise. |
 | `comments-with-threats` | Newline-separated list of comment HTML URLs that contained threats. |
+| `payload-results` | JSON array — `[{"id":"<payload field path>","type":"payload_field","url":"…","status":"clean\|stripped\|threat","output":"…"}]` (populated when `scan-event-payload` is `true`). `id` is the field's literal path, e.g. `issue.body`. |
+| `payload-threat-detected` | `"true"` if any payload field contained an echoback attack vector, `"false"` otherwise. |
+| `payload-with-threats` | Newline-separated list of payload field paths that contained threats, e.g. `issue.body`. |
+
+### Reading `status` and `output`
+
+`status` describes what the scan found, per unit of text:
+
+| Status | Meaning |
+|---|---|
+| `clean` | The chosen preset would leave this content unchanged. |
+| `stripped` | The chosen preset would alter this content. |
+| `threat` | An echoback attack vector was detected. |
+
+`stripped` is preset-relative, not a bare "contains an escape sequence": `sanitize`
+deliberately keeps SGR colour, so a comment full of build-log colour is `clean`
+under `sanitize` and `stripped` under `dumb`. Read it as _would this preset change
+it_, which is the question worth answering.
+
+`output` carries content only when `on-threat=strip`. In `fail` and `warn` modes
+`strip-ansi` runs as a pure check and emits nothing at all, so `output` is `""` —
+including for clean content.
 
 ---
 
@@ -474,6 +497,79 @@ jobs:
 
 ---
 
+## Scanning the Event Payload
+
+`scan-event-payload: true` scans the untrusted text GitHub delivers in the webhook
+payload itself:
+
+| Payload field | Present on |
+|---|---|
+| `issue.title`, `issue.body` | `issues`, `issue_comment` |
+| `pull_request.title`, `pull_request.body` | `pull_request`, `pull_request_review`, `pull_request_review_comment` |
+| `comment.body` | `issue_comment`, `pull_request_review_comment` |
+| `review.body` | `pull_request_review` |
+
+Each is reported under its literal payload path. On an `issue_comment` event fired
+from a pull request, GitHub exposes the pull request through `issue`, so `issue.body`
+there **is** the pull request's body; the path is not relabelled, because the point
+is to describe where the bytes came from.
+
+It reads `GITHUB_EVENT_PATH`, a file the runner already has. So it needs **no token
+and no `permissions:` grant**, and cannot fail on a rate limit or a 403.
+
+### Why the payload and not the API
+
+Scan the payload whenever the thing you are protecting reads the payload.
+
+The payload is an immutable snapshot taken when the workflow was triggered. Nothing
+an author does afterwards changes it. A live API fetch has no such property, and the
+gap between the two is exploitable: trigger on hostile text, edit it clean, and a
+scan that re-fetches the thread sees the sanitised version and passes — while the
+consumer still reads the hostile original out of the payload.
+
+This is not hypothetical. [`anthropics/claude-code-action`](https://github.com/anthropics/claude-code-action)
+reads the trigger comment from `context.payload.comment.body` and the issue or PR
+body from `payload.issue.body`, deliberately, as its own defence against an author
+editing content after the trigger. Anything gating that action has to scan the same
+snapshot or it is not gating the same text.
+
+### This surface is read-only
+
+The payload cannot be rewritten, so `on-threat=strip` has nothing to strip. A threat
+found in a payload field is **reported, never repaired**, whatever `on-threat` says:
+
+| `on-threat` | Payload behaviour |
+|---|---|
+| `fail` | `::error::` annotation, step fails. **Use this to gate.** |
+| `warn` | `::warning::` annotation, step succeeds. |
+| `strip` | `::warning::` annotation saying the payload is immutable, step succeeds — the threat still reaches whatever reads the payload. |
+
+### Example: block an agent on hostile input
+
+A `needs:`-ordered gate is a precondition, so it composes with a downstream consumer
+regardless of whether that consumer reads the payload or the API. Note that the gate
+job holds no write scope at all:
+
+```yaml
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: knitli/strip-ansi-action@v1
+        with:
+          scan-event-payload: true
+          on-threat: fail
+
+  agent:
+    needs: gate        # skipped when the gate fails
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "only reached for input that passed the scan"
+```
+
+---
+
 ## Threat Handling
 
 The `on-threat` input controls what happens when the `strip-ansi` binary detects an **echoback attack vector** (exit code 77):
@@ -483,6 +579,10 @@ The `on-threat` input controls what happens when the `strip-ansi` binary detects
 | `fail` _(default)_ | Emit `::error::` annotations for each offending file, then fail the step. |
 | `strip` | Remove the threat sequences from the output; set `threat-detected=true`; continue. |
 | `warn` | Emit `::warning::` annotations; set `threat-detected=true`; step succeeds. |
+
+`strip` removes **threat** sequences. It does not apply the preset's ordinary
+filtering to a comment it rewrites, and it cannot touch the event payload at all —
+see [Scanning the event payload](#scanning-the-event-payload).
 
 ---
 
