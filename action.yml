@@ -77,11 +77,26 @@ inputs:
     required: false
     default: "false"
 
+  scan-event-payload:
+    description: >
+      When true, scans the untrusted text carried by the webhook event payload itself:
+      the issue or pull request title and body, the triggering comment body, and a
+      pull request review body. Reads GITHUB_EVENT_PATH, so it needs no token and no
+      permissions grant, and works on any event that carries those fields.
+      This surface is read-only — the payload is an immutable snapshot, so a threat
+      found here is reported, never stripped, whatever on-threat is set to. Use
+      on-threat=fail to block a job on it.
+      Scan the payload rather than re-reading the thread over the API whenever the
+      thing you are protecting reads the payload: the payload cannot be edited after
+      the trigger, so a scan of it cannot be defeated by a post-trigger edit.
+    required: false
+    default: "false"
+
   github-token:
     description: >
       GitHub token used to read and (when on-threat=strip) update PR/Issue comments.
       Defaults to the built-in github.token. Only used when clean-pr-comments or
-      clean-issue-comments is true.
+      clean-issue-comments is true. Not needed by scan-event-payload.
     required: false
     default: ""
 
@@ -89,8 +104,11 @@ outputs:
   results:
     description: >
       JSON array of per-file scan results.
-      Schema: [{"file":"<path>","status":"clean|stripped|threat","output":"<stripped content>"}]
-      The output field is empty for files with detected threats unless on-threat=strip.
+      Schema: [{"file":"<path>","status":"clean|stripped|threat","output":"<content>"}]
+      status is clean when the preset would leave the file unchanged, stripped when
+      the preset would alter it, and threat when an echoback vector was found.
+      The output field carries content only when on-threat=strip; in fail and warn
+      modes strip-ansi runs as a pure check and emits nothing, so output is "".
       Note: large files may be truncated in this field; check runner logs for full output.
     value: ${{ steps.process.outputs.results }}
 
@@ -106,7 +124,12 @@ outputs:
     description: >
       JSON array of per-comment scan results (populated when clean-pr-comments or
       clean-issue-comments is true).
-      Schema: [{"id":"<id>","type":"pr_comment|review_comment|issue_comment","url":"<html_url>","status":"clean|stripped|threat","output":"<stripped content>"}]
+      Schema: [{"id":"<id>","type":"pr_comment|review_comment|issue_comment","url":"<html_url>","status":"clean|stripped|threat","output":"<content>"}]
+      status and output follow the same rules as the `results` output above.
+      Note that on-threat=strip rewrites a comment only when strip-ansi actually
+      removed a threat from it. It does not apply the preset's ordinary filtering
+      to comment bodies, so a comment whose status is stripped is reported, not
+      rewritten.
     value: ${{ steps.process-comments.outputs.comment-results }}
 
   comment-threat-detected:
@@ -120,6 +143,28 @@ outputs:
       Newline-separated list of comment HTML URLs that contained detected threats.
       Only set when clean-pr-comments or clean-issue-comments is true.
     value: ${{ steps.process-comments.outputs.comments-with-threats }}
+
+  payload-results:
+    description: >
+      JSON array of per-field scan results for the event payload (populated when
+      scan-event-payload is true).
+      Schema: [{"id":"<payload field path>","type":"payload_field","url":"<html_url>","status":"clean|stripped|threat","output":"<stripped content>"}]
+      The id is the field's literal path in the payload, e.g. "issue.body" or
+      "comment.body". The output field is empty for fields with detected threats,
+      since the payload cannot be rewritten.
+    value: ${{ steps.process-comments.outputs.payload-results }}
+
+  payload-threat-detected:
+    description: >
+      'true' if any scanned event-payload field contained an echoback attack vector,
+      'false' otherwise. Only set when scan-event-payload is true.
+    value: ${{ steps.process-comments.outputs.payload-threat-detected }}
+
+  payload-with-threats:
+    description: >
+      Newline-separated list of event-payload field paths that contained detected
+      threats, e.g. "issue.body". Only set when scan-event-payload is true.
+    value: ${{ steps.process-comments.outputs.payload-with-threats }}
 
 runs:
   using: composite
@@ -156,9 +201,11 @@ runs:
         INPUT_ON_THREAT: ${{ inputs.on-threat }}
         INPUT_PRESET: ${{ inputs.preset }}
 
-    - name: Process comments
+    # Comments and event-payload fields are both thread text, so one script and
+    # one step covers them; each surface is independently opt-in.
+    - name: Process comments and event payload
       id: process-comments
-      if: ${{ inputs.clean-pr-comments == 'true' || inputs.clean-issue-comments == 'true' }}
+      if: ${{ inputs.clean-pr-comments == 'true' || inputs.clean-issue-comments == 'true' || inputs.scan-event-payload == 'true' }}
       shell: bash
       run: |
         chmod +x "${{ github.action_path }}/scripts/clean-comments.sh"
@@ -167,11 +214,12 @@ runs:
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token || github.token }}
         INPUT_CLEAN_PR_COMMENTS: ${{ inputs.clean-pr-comments }}
         INPUT_CLEAN_ISSUE_COMMENTS: ${{ inputs.clean-issue-comments }}
+        INPUT_SCAN_EVENT_PAYLOAD: ${{ inputs.scan-event-payload }}
         INPUT_ON_THREAT: ${{ inputs.on-threat }}
         INPUT_PRESET: ${{ inputs.preset }}
 
     - name: Fail on detected threats
-      if: ${{ inputs.on-threat == 'fail' && (steps.process.outputs.threat-detected == 'true' || steps.process-comments.outputs.comment-threat-detected == 'true') }}
+      if: ${{ inputs.on-threat == 'fail' && (steps.process.outputs.threat-detected == 'true' || steps.process-comments.outputs.comment-threat-detected == 'true' || steps.process-comments.outputs.payload-threat-detected == 'true') }}
       shell: bash
       run: |
         escape_annotation_property() {
@@ -204,4 +252,10 @@ runs:
             echo "::error::${msg}"
           fi
         done <<< "${{ steps.process-comments.outputs.comments-with-threats }}"
+        while IFS= read -r field; do
+          if [ -n "$field" ]; then
+            msg="$(escape_annotation_message "Echoback attack vector detected in event payload field: $field")"
+            echo "::error::${msg}"
+          fi
+        done <<< "${{ steps.process-comments.outputs.payload-with-threats }}"
         exit 1

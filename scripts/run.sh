@@ -102,6 +102,50 @@ build_flags() {
 	if [ "${ON_THREAT}" = "strip" ]; then
 		FLAGS+=("--on-threat=strip")
 	fi
+
+	# Extra passes used only to tell "clean" from "stripped" — see detect_stripped.
+	CHECK_FLAGS=("--preset" "${PRESET}" "--check")
+	FILTER_FLAGS=("--preset" "${PRESET}")
+}
+
+# Decide between clean and stripped when the primary pass emitted no output.
+#
+# --check-threats on its own is a check mode: strip-ansi writes nothing, so
+# out_file is empty and diffing it against the input would call every non-empty
+# file "stripped". Two probes recover the distinction, cheapest first:
+#
+#   --check exits 0 when the file holds no ANSI at all — clean, and no further
+#   work for the overwhelmingly common case, which matters when scanning a large
+#   changed-file set.
+#
+#   Otherwise run the plain filter and diff, because "contains ANSI" is not the
+#   same question as "this preset would change it": sanitize deliberately passes
+#   SGR colour through, so a colourful file really is clean under it while
+#   --check still reports a sequence present.
+#
+# Echoes "stripped" only when the preset would have altered the file.
+detect_stripped() {
+	local file="$1"
+
+	local check_code=0
+	strip-ansi "${CHECK_FLAGS[@]}" <"${file}" >/dev/null 2>&1 || check_code=$?
+	case "${check_code}" in
+	0) return 0 ;;
+	1) ;;
+	*)
+		echo "::warning::strip-ansi --check exited with unexpected code ${check_code} for $(escape_annotation_message "${file}"); leaving the status as clean since the threat scan passed." >&2
+		return 0
+		;;
+	esac
+
+	local filtered
+	filtered="$(mktemp "${TMPDIR:-/tmp}/strip-ansi-filtered.XXXXXX")"
+	if strip-ansi "${FILTER_FLAGS[@]}" <"${file}" >"${filtered}" 2>/dev/null; then
+		if ! diff -q "${file}" "${filtered}" &>/dev/null; then
+			printf 'stripped'
+		fi
+	fi
+	rm -f "${filtered}"
 }
 
 # JSON-encode a string using Python (detected at startup above).
@@ -231,7 +275,7 @@ for file in "${FILES[@]}"; do
 			status="threat"
 			# output_path already points to the stripped output; leave it set so the
 			# threat-stripped content is included in the results JSON.
-		elif ! diff -q "${file}" "${out_file}" &>/dev/null; then
+		elif [ "$(detect_stripped "${file}")" = "stripped" ]; then
 			status="stripped"
 		fi
 

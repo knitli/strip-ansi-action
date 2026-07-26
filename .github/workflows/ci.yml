@@ -23,7 +23,9 @@ jobs:
           shellcheck --severity=warning \
             scripts/install.sh \
             scripts/run.sh \
-            scripts/clean-comments.sh
+            scripts/clean-comments.sh \
+            tests/payload-scan.test.sh \
+            tests/comment-scan.test.sh
 
       - name: actionlint
         id: action-lint
@@ -83,15 +85,44 @@ jobs:
             echo "::error::Expected threat-detected=false for ansi_only.txt"
             exit 1
           fi
-          # Verify the results JSON contains status=stripped or clean.
+          # ansi_only.txt is pure SGR colour, and the default sanitize preset keeps
+          # SGR — so the file is genuinely unchanged and the status must be clean.
+          # This assertion used to accept either clean or stripped, which is what
+          # let a status bug hide: strip-ansi's --check-threats mode emits no output
+          # at all, so a diff-based verdict called every file stripped.
           # RESULTS_JSON is set via env: so GitHub Actions handles quoting correctly.
           python3 -c "
           import os, json
           results = json.loads(os.environ['RESULTS_JSON'])
           assert results, 'results must not be empty'
           status = results[0]['status']
-          assert status in ('stripped', 'clean'), f'expected stripped/clean, got {status}'
-          print(f'PASS: status={status} for ansi_only.txt')
+          assert status == 'clean', f'expected clean under the sanitize preset, got {status}'
+          print(f'PASS: status={status} for ansi_only.txt under sanitize')
+          "
+
+      # --- Test 2b: the same file under a preset that DOES strip it ---
+      - name: 'Test: ANSI-only file under the dumb preset (expect status=stripped)'
+        id: test-ansi-dumb
+        uses: ./
+        with:
+          files: tests/fixtures/ansi_only.txt
+          on-threat: warn
+          preset: dumb
+
+      - name: Assert ANSI-only result under dumb
+        env:
+          RESULTS_JSON: ${{ steps.test-ansi-dumb.outputs.results }}
+        shell: bash
+        run: |
+          # Same bytes, different preset, different answer. Pinning both directions
+          # is what makes `stripped` mean "this preset would alter the content"
+          # rather than the weaker "an escape sequence is present anywhere".
+          python3 -c "
+          import os, json
+          results = json.loads(os.environ['RESULTS_JSON'])
+          status = results[0]['status']
+          assert status == 'stripped', f'expected stripped under the dumb preset, got {status}'
+          print(f'PASS: status={status} for ansi_only.txt under dumb')
           "
 
       # --- Test 3: threat file + on-threat=warn → threat-detected=true, step succeeds ---
@@ -145,6 +176,32 @@ jobs:
             exit 1
           fi
           echo "PASS: threat-detected=true, step succeeded for threat.txt (strip mode)"
+
+      # --- Test 6: event-payload scan surface ---
+      # Driven as a script rather than through `uses: ./`, because the real
+      # GITHUB_EVENT_PATH in CI describes this very run and its text is clean, so
+      # the threat paths can only be exercised against synthetic payloads. The
+      # steps above have already installed strip-ansi and put it on PATH.
+      #
+      # Runs on Linux and macOS. macOS is the valuable one: its /bin/bash is 3.2,
+      # so it is what actually enforces the bash 3.x compatibility this repo keeps
+      # (and why the results accumulator copies strings out instead of using a
+      # nameref). Skipped on Windows, where the POSIX-tool surface this harness
+      # leans on is a different implementation and a failure would say more about
+      # git-bash than about the scan.
+      - name: 'Test: event-payload scanning'
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash tests/payload-scan.test.sh
+
+      # --- Test 7: comment surface, against a stub curl ---
+      # Covers the one property no other test can reach: that on-threat=strip
+      # rewrites a comment with the threat-stripped body and never with an empty
+      # one.
+      - name: 'Test: comment scanning'
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash tests/comment-scan.test.sh
 
   # ---------------------------------------------------------------------------
   # Job 3: Summarise results
