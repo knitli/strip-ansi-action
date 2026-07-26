@@ -225,8 +225,16 @@ fetch_all_comments() {
 			exit 1
 		fi
 
+		# An unparseable page must not be read as "no more pages". This used to fall
+		# back to `|| echo 0`, which turned a garbage or error response body into a
+		# silent zero-comment scan — the same fail-open the curl check above exists
+		# to prevent, reached by a different route. A genuinely empty page is a valid
+		# JSON array of length 0 and still breaks the loop.
 		local count
-		count="$("${PYTHON}" -c "import sys,json; d=json.load(open(sys.argv[1])); print(len(d))" "${tmp_page}" 2>/dev/null || echo 0)"
+		if ! count="$("${PYTHON}" -c "import sys,json; d=json.load(open(sys.argv[1])); assert isinstance(d,list); print(len(d))" "${tmp_page}")"; then
+			echo "::error::Page ${page} of ${endpoint} was not a readable JSON array. Refusing to report a clean scan." >&2
+			exit 1
+		fi
 		if [ "${count}" -eq 0 ]; then break; fi
 
 		# Merge this page into the combined file.
@@ -377,9 +385,33 @@ process_comments_file() {
 	count="$("${PYTHON}" -c "import sys,json; print(len(json.load(open(sys.argv[1]))))" "${json_file}")"
 	log "Processing ${count} ${comment_type}(s)..."
 
-	# Emit one line per comment: id<TAB>html_url
-	# A single Python pass writes all comment bodies to individual files and
-	# emits the id/html_url pairs, so each comment is visited exactly once.
+	# One Python pass writes every comment body to its own file and emits one
+	# id<TAB>html_url line per comment, so each comment is visited exactly once.
+	#
+	# The index goes to a file and the loop reads that file, rather than the loop
+	# reading a process substitution directly. Two reasons, both learned the hard
+	# way: bash 3.2 (what macOS runners ship) cannot parse a heredoc inside <( ),
+	# and it reports that as a "bad substitution" at runtime while still exiting 0
+	# — so the scan silently found nothing. And a `done < <(...)` discards the
+	# producer's exit status, which is exactly the status a gate must not ignore.
+	local index_file="${WORK_DIR}/${comment_type}-index.tsv"
+	if ! "${PYTHON}" - "${json_file}" "${WORK_DIR}" >"${index_file}" <<'PYEOF'
+import sys, json, os
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+work_dir = sys.argv[2]
+for c in data:
+    cid = str(c['id'])
+    body = c.get('body') or ''
+    with open(os.path.join(work_dir, 'comment-body-' + cid + '.txt'), 'w', encoding='utf-8') as bf:
+        bf.write(body)
+    print(cid + '\t' + (c.get('html_url') or ''))
+PYEOF
+	then
+		echo "::error::Failed to read the fetched ${comment_type} list. Refusing to report a clean scan." >&2
+		exit 1
+	fi
+
 	local id html_url
 	while IFS=$'\t' read -r id html_url; do
 		[ -z "${id}" ] && continue
@@ -444,20 +476,7 @@ process_comments_file() {
 		cap_entry="$(build_comment_entry "${id}" "${comment_type}" "${html_url}" "${status}" '""')"
 		_append_entry "${entry}" "${cap_entry}"
 
-	done < <(
-		"${PYTHON}" - "${json_file}" "${WORK_DIR}" <<'PYEOF'
-import sys, json, os
-with open(sys.argv[1]) as f:
-    data = json.load(f)
-work_dir = sys.argv[2]
-for c in data:
-    cid = str(c['id'])
-    body = c.get('body') or ''
-    with open(os.path.join(work_dir, 'comment-body-' + cid + '.txt'), 'w', encoding='utf-8') as bf:
-        bf.write(body)
-    print(cid + '\t' + (c.get('html_url') or ''))
-PYEOF
-	)
+	done <"${index_file}"
 }
 
 # ---------------------------------------------------------------------------
@@ -484,6 +503,45 @@ process_payload_fields() {
 	fi
 
 	local field url count=0
+
+	# Written to a file and read back rather than piped through <( ) — see the
+	# note in process_comments_file for why that shape is unusable here.
+	local index_file="${WORK_DIR}/payload-fields.tsv"
+	if ! "${PYTHON}" - "${EVENT_PATH}" "${WORK_DIR}" >"${index_file}" <<'PYEOF'
+import sys, json, os
+
+event_path, work_dir = sys.argv[1], sys.argv[2]
+with open(event_path, encoding='utf-8') as f:
+    event = json.load(f)
+
+# Every untrusted free-text field a consumer of this payload can read. Each is
+# reported under its literal payload path, never reinterpreted: on an
+# issue_comment event fired from a pull request, GitHub exposes the pull request
+# through `issue`, so `issue.body` there IS the pull request's body. Relabelling
+# it would misdescribe where the bytes came from.
+CONTAINERS = ('issue', 'pull_request', 'comment', 'review')
+TEXT_FIELDS = ('title', 'body')
+
+for container in CONTAINERS:
+    obj = event.get(container) or {}
+    if not isinstance(obj, dict):
+        continue
+    url = obj.get('html_url') or ''
+    for name in TEXT_FIELDS:
+        value = obj.get(name)
+        # Absent (comments and reviews have no title) or empty — nothing to scan.
+        if not value or not isinstance(value, str):
+            continue
+        field = container + '.' + name
+        path = os.path.join(work_dir, 'payload-' + field.replace('.', '_') + '.txt')
+        with open(path, 'w', encoding='utf-8') as out:
+            out.write(value)
+        print(field + '\t' + url)
+PYEOF
+	then
+		echo "::error::Failed to read the event payload at ${EVENT_PATH}. Refusing to report a clean scan." >&2
+		exit 1
+	fi
 
 	while IFS=$'\t' read -r field url; do
 		[ -z "${field}" ] && continue
@@ -532,39 +590,7 @@ process_payload_fields() {
 		cap_entry="$(build_comment_entry "${field}" "payload_field" "${url}" "${status}" '""')"
 		_append_entry "${entry}" "${cap_entry}"
 
-	done < <(
-		"${PYTHON}" - "${EVENT_PATH}" "${WORK_DIR}" <<'PYEOF'
-import sys, json, os
-
-event_path, work_dir = sys.argv[1], sys.argv[2]
-with open(event_path, encoding='utf-8') as f:
-    event = json.load(f)
-
-# Every untrusted free-text field a consumer of this payload can read. Each is
-# reported under its literal payload path, never reinterpreted: on an
-# issue_comment event fired from a pull request, GitHub exposes the pull request
-# through `issue`, so `issue.body` there IS the pull request's body. Relabelling
-# it would misdescribe where the bytes came from.
-CONTAINERS = ('issue', 'pull_request', 'comment', 'review')
-TEXT_FIELDS = ('title', 'body')
-
-for container in CONTAINERS:
-    obj = event.get(container) or {}
-    if not isinstance(obj, dict):
-        continue
-    url = obj.get('html_url') or ''
-    for name in TEXT_FIELDS:
-        value = obj.get(name)
-        # Absent (comments and reviews have no title) or empty — nothing to scan.
-        if not value or not isinstance(value, str):
-            continue
-        field = container + '.' + name
-        path = os.path.join(work_dir, 'payload-' + field.replace('.', '_') + '.txt')
-        with open(path, 'w', encoding='utf-8') as out:
-            out.write(value)
-        print(field + '\t' + url)
-PYEOF
-	)
+	done <"${index_file}"
 
 	if [ "${count}" -eq 0 ]; then
 		log "No untrusted text fields present in the event payload."

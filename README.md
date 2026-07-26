@@ -517,6 +517,10 @@ is to describe where the bytes came from.
 It reads `GITHUB_EVENT_PATH`, a file the runner already has. So it needs **no token
 and no `permissions:` grant**, and cannot fail on a rate limit or a 403.
 
+If the payload cannot be read, the step **fails** rather than reporting a clean
+scan. Reporting success without having scanned anything is the one outcome a gate
+must never produce, so an unreadable input takes the job down with it.
+
 ### Why the payload and not the API
 
 Scan the payload whenever the thing you are protecting reads the payload.

@@ -287,7 +287,18 @@ expect_out comment-threat-detected false
 expect_results 'r[0]["status"] == "stripped"' "status says dumb would alter it"
 expect_patches 'p == []' "but no rewrite was issued, because no threat was removed"
 
-echo "5. empty comment bodies are skipped, not scanned"
+echo "5. an unreadable comment list fails closed"
+# Same reasoning as the payload case: reporting a clean scan without having
+# scanned is the one outcome a gate must never produce.
+printf 'not json at all' >"${WORK}/c-bad.json"
+SCAN_OUTPUT="$(run_scan "${WORK}/c-bad.json" fail)"
+if [ "$(cat "${WORK}/last-exit.txt")" -ne 0 ]; then
+	pass "exit non-zero on an unreadable comment list"
+else
+	fail "unreadable comment list reported success; a gate must fail closed"
+fi
+
+echo "6. empty comment bodies are skipped, not scanned"
 make_comments "${WORK}/c5.json" "501=" "502=@clean.txt"
 SCAN_OUTPUT="$(run_scan "${WORK}/c5.json" fail)"
 expect_exit 0

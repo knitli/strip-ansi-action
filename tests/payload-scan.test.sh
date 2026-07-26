@@ -288,7 +288,21 @@ expect_exit 0
 expect_out payload-threat-detected false
 expect_out payload-results "[]"
 
-echo "10. comment outputs are unaffected when only the payload is scanned"
+echo "10. an unreadable payload fails closed"
+# The failure this replaces was silent: on bash 3.2 the extractor could not be
+# parsed at all, and the script reported a clean scan with exit 0. A gate that
+# succeeds without having scanned anything is the one outcome that must not
+# happen, so an extractor that cannot run has to take the job down with it.
+printf 'not json at all' >"${WORK}/e-bad.json"
+SCAN_OUTPUT="$(run_scan "${WORK}/e-bad.json" fail true)"
+if [ "$(cat "${WORK}/last-exit.txt")" -ne 0 ]; then
+	pass "exit non-zero on an unreadable payload"
+else
+	fail "unreadable payload reported success; a gate must fail closed"
+fi
+expect_log "Refusing to report a clean scan"
+
+echo "11. comment outputs are unaffected when only the payload is scanned"
 make_event "${WORK}/e10.json" "issue.title=Fine" "issue.body=@threat.txt"
 SCAN_OUTPUT="$(run_scan "${WORK}/e10.json" fail true)"
 expect_out comment-results "[]"
