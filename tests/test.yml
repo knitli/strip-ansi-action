@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Get the list of files changed in this PR.
       - name: Get changed files
@@ -33,7 +33,7 @@ jobs:
       # Run strip-ansi on all changed files, failing if threats are detected.
       - name: Scan for ANSI threats
         id: scan
-        uses: marquetools/strip-ansi-action@v1
+        uses: knitli/strip-ansi-action@v1
         with:
           files: ${{ steps.changed-files.outputs.all_changed_files }}
           on-threat: fail
@@ -57,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Get changed files
         id: changed-files
@@ -67,7 +67,7 @@ jobs:
 
       - name: Strip ANSI and Unicode threats
         id: strip
-        uses: marquetools/strip-ansi-action@v1
+        uses: knitli/strip-ansi-action@v1
         with:
           files: ${{ steps.changed-files.outputs.all_changed_files }}
           on-threat: strip
@@ -87,10 +87,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Scan files
-        uses: marquetools/strip-ansi-action@v1
+        uses: knitli/strip-ansi-action@v1
         with:
           files: |
             strip-ansi-action/tests/fixtures/clean.txt

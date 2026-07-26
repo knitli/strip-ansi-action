@@ -126,7 +126,7 @@ runs:
   steps:
     - name: Restore cached strip-ansi binary
       id: cache
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae
+      uses: actions/cache@3edfce9056124e459a23f683a21433670d47daca
       with:
         path: ~/.local/bin/strip-ansi
         key: strip-ansi-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}
