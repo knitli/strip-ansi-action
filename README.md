@@ -16,7 +16,7 @@ It covers three surfaces in one action:
 - **PR comments** — scans (and optionally rewrites) PR discussion and review comments.
 - **Issue comments** — scans (and optionally rewrites) comments on GitHub issues.
 
-[![CI](https://github.com/marquetools/strip-ansi-action/actions/workflows/ci.yml/badge.svg)](https://github.com/marquetools/strip-ansi-action/actions/workflows/ci.yml)
+[![CI](https://github.com/knitli/strip-ansi-action/actions/workflows/ci.yml/badge.svg)](https://github.com/knitli/strip-ansi-action/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/MIT-brightgreen.svg)](https://opensource.org/licenses/MIT)
 [![License: Apache-2.0](https://img.shields.io/badge/Apache%202.0-brightgreen.svg)](https://opensource.org/licenses/Apache-2.0)
 
@@ -44,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Strip ANSI from comments
-        uses: marquetools/strip-ansi-action@v1
+        uses: knitli/strip-ansi-action@v1
         with:
           clean-pr-comments: ${{ github.event_name == 'pull_request_review_comment' || (github.event_name == 'issue_comment' && github.event.issue.pull_request) }}
           clean-issue-comments: ${{ github.event_name == 'issue_comment' && !github.event.issue.pull_request }}
@@ -55,7 +55,7 @@ jobs:
 
 ```yaml
 - name: Scan changed files for ANSI threats
-  uses: marquetools/strip-ansi-action@v1
+  uses: knitli/strip-ansi-action@v1
   with:
     files: ${{ steps.changed-files.outputs.all_changed_files }}
 ```
@@ -64,7 +64,7 @@ jobs:
 
 ```yaml
 - name: Scan PR comment for ANSI threats
-  uses: marquetools/strip-ansi-action@v1
+  uses: knitli/strip-ansi-action@v1
   with:
     clean-pr-comments: true
     on-threat: warn
@@ -74,7 +74,7 @@ jobs:
 
 ```yaml
 - name: Scan issue comment for ANSI threats
-  uses: marquetools/strip-ansi-action@v1
+  uses: knitli/strip-ansi-action@v1
   with:
     clean-issue-comments: true
     on-threat: warn
@@ -134,7 +134,7 @@ jobs:
 
       - name: Strip ANSI from comment
         id: clean
-        uses: marquetools/strip-ansi-action@v1
+        uses: knitli/strip-ansi-action@v1
         with:
           clean-pr-comments: >-
             ${{ github.event_name == 'pull_request_review_comment' ||
@@ -173,7 +173,7 @@ permissions:
 ```
 
 ```yaml
-      - uses: marquetools/strip-ansi-action@v1
+      - uses: knitli/strip-ansi-action@v1
         with:
           clean-pr-comments: true
           clean-issue-comments: true
@@ -225,7 +225,7 @@ jobs:
         uses: tj-actions/changed-files@v47
 
       - name: Strip ANSI threats
-        uses: marquetools/strip-ansi-action@v1
+        uses: knitli/strip-ansi-action@v1
         with:
           files: ${{ steps.changed-files.outputs.all_changed_files }}
           on-threat: fail
@@ -237,7 +237,7 @@ jobs:
 ```yaml
       - name: Strip ANSI threats
         id: strip
-        uses: marquetools/strip-ansi-action@v1
+        uses: knitli/strip-ansi-action@v1
         with:
           files: ${{ steps.changed-files.outputs.all_changed_files }}
           on-threat: strip
@@ -297,7 +297,7 @@ jobs:
 
       - name: Scan for ANSI/Unicode threats
         id: scan
-        uses: marquetools/strip-ansi-action@v1
+        uses: knitli/strip-ansi-action@v1
         with:
           # Scan changed files on pull_request events; empty on comment events (no-op).
           files: ${{ steps.changed-files.outputs.all_changed_files }}
@@ -384,7 +384,7 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Scan PR comments for threats
-        uses: marquetools/strip-ansi-action@v1
+        uses: knitli/strip-ansi-action@v1
         with:
           clean-pr-comments: true
           on-threat: fail
@@ -408,7 +408,7 @@ jobs:
 
       - name: Strip ANSI threats from files and PR comments
         id: strip
-        uses: marquetools/strip-ansi-action@v1
+        uses: knitli/strip-ansi-action@v1
         with:
           files: ${{ steps.changed-files.outputs.all_changed_files }}
           clean-pr-comments: true
@@ -436,7 +436,7 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Scan issue comments for threats
-        uses: marquetools/strip-ansi-action@v1
+        uses: knitli/strip-ansi-action@v1
         with:
           clean-issue-comments: true
           on-threat: warn
@@ -465,7 +465,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: marquetools/strip-ansi-action@v1
+      - uses: knitli/strip-ansi-action@v1
         with:
           clean-pr-comments: ${{ github.event_name == 'pull_request_review_comment' }}
           clean-issue-comments: ${{ github.event_name == 'issue_comment' }}
@@ -545,7 +545,7 @@ These sequences in a CI log file are **never legitimate**. The `sanitize` preset
 
 ### Supply-chain safety
 
-- **Pin to a SHA** in security-sensitive workflows: `uses: marquetools/strip-ansi-action@<sha>`
+- **Pin to a SHA** in security-sensitive workflows: `uses: knitli/strip-ansi-action@<sha>`
 - The action **never transmits file contents** to external services.
 - The `distill-strip-ansi` binary is verified against its published SHA-256 checksum after download.
 - Temporary files are written to `$RUNNER_TEMP`, not to the repository working directory.

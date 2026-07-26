@@ -31,13 +31,13 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Scan just the comment that triggered this workflow.
       # The action reads GITHUB_EVENT_PATH to find the correct issue/PR number.
       - name: Scan comment
         id: scan
-        uses: marquetools/strip-ansi-action@v1
+        uses: knitli/strip-ansi-action@v1
         with:
           # No 'files' needed — we are only scanning the triggering comment.
           clean-pr-comments: ${{ github.event_name == 'pull_request_review_comment' || github.event_name == 'pull_request_review' }}
